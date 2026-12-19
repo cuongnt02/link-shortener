@@ -282,3 +282,56 @@ func TestRunRespectsLogLevel(t *testing.T) {
 		})
 	}
 }
+
+// TestRunMiddleware checks that run wires the middleware around the
+// routes: every response carries a request ID, and every request is
+// written to the access log with that ID.
+func TestRunMiddleware(t *testing.T) {
+	env := testEnv(t)
+	out := &syncBuffer{}
+	stop, done := startRunWithOutput(t, env, out)
+	waitHealthy(t, env["BASE_URL"], done)
+
+	req, err := http.NewRequest(http.MethodGet, env["BASE_URL"]+"/health", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Request-ID", "wiring-test-1")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /health: %v", err)
+	}
+	res.Body.Close()
+	if got := res.Header.Get("X-Request-ID"); got != "wiring-test-1" {
+		t.Errorf("X-Request-ID = %q, want the incoming \"wiring-test-1\" echoed", got)
+	}
+
+	res, err = http.Get(env["BASE_URL"] + "/health")
+	if err != nil {
+		t.Fatalf("GET /health: %v", err)
+	}
+	res.Body.Close()
+	if got := res.Header.Get("X-Request-ID"); len(got) != 32 {
+		t.Errorf("X-Request-ID = %q, want a generated 32-character ID", got)
+	}
+
+	stop()
+	if err := waitDone(t, done); err != nil {
+		t.Fatalf("run returned %v, want nil", err)
+	}
+
+	found := false
+	for raw := range bytes.Lines(out.Bytes()) {
+		var line map[string]any
+		if json.Unmarshal(raw, &line) != nil || line["msg"] != "request" || line["request_id"] != "wiring-test-1" {
+			continue
+		}
+		found = true
+		if line["method"] != "GET" || line["path"] != "/health" || line["status"] != float64(http.StatusOK) {
+			t.Errorf("access log line = %v, want GET /health with status 200", line)
+		}
+	}
+	if !found {
+		t.Errorf("no access log line with msg \"request\" and request_id \"wiring-test-1\"; output:\n%s", out.Bytes())
+	}
+}

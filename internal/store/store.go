@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 )
 
 var (
@@ -13,42 +14,63 @@ var (
 	ErrCodeExists = errors.New("code exists in the map")
 )
 
+type Link struct {
+	Code      string
+	URL       string
+	CreatedAt time.Time
+	ExpiresAt time.Time
+	Clicks    int64
+}
+
 // MemoryStore is an in memory data structure to store all code to links data
 // MemoryStore have many operations that can modify the map of code to links
 // The store is safe from concurrent use by multiple goroutines
 type MemoryStore struct {
 	mu         sync.RWMutex // protects codeToLink from concurrent access
-	codeToLink map[string]string
+	codeToLink map[string]Link
 }
 
 // NewInMemoryStore is a function to generate a blank empty MemoryStore data structure
 // NewInMemoryStore returns a pointer to the newly created store for multiple owners
 func NewInMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		codeToLink: make(map[string]string),
+		codeToLink: make(map[string]Link),
 	}
 }
 
 // Save add a new code and url mapping into the MemoryStore's map.
 // ErrCodeExists is returned when the code used to save is duplicated with an entry
-func (s *MemoryStore) Save(_ context.Context, code, url string) error {
+func (s *MemoryStore) Save(_ context.Context, l Link) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.codeToLink[code]; ok {
+	if _, ok := s.codeToLink[l.Code]; ok {
 		return ErrCodeExists
 	}
-	s.codeToLink[code] = url
+	l.Clicks = 0
+	s.codeToLink[l.Code] = l
 	return nil
 }
 
 // Get returns the mapped url as the code provided.
 // ErrNotFound is returned when the code is missing
-func (s *MemoryStore) Get(_ context.Context, code string) (string, error) {
+func (s *MemoryStore) Get(_ context.Context, code string) (Link, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	url, ok := s.codeToLink[code]
+	link, ok := s.codeToLink[code]
 	if !ok {
-		return "", ErrNotFound
+		return Link{}, ErrNotFound
 	}
-	return url, nil
+	return link, nil
+}
+
+func (s *MemoryStore) IncrementClicks(_ context.Context, code string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	link, ok := s.codeToLink[code]
+	if !ok {
+		return ErrNotFound
+	}
+	link.Clicks++
+	s.codeToLink[code] = link
+	return nil
 }

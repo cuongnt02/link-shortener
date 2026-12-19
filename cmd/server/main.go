@@ -15,6 +15,7 @@ import (
 	"github.com/cuongnt02/link-shortener/internal/config"
 	"github.com/cuongnt02/link-shortener/internal/handler"
 	"github.com/cuongnt02/link-shortener/internal/link"
+	"github.com/cuongnt02/link-shortener/internal/middleware"
 	"github.com/cuongnt02/link-shortener/internal/shortener"
 	"github.com/cuongnt02/link-shortener/internal/store"
 )
@@ -41,7 +42,8 @@ func run(ctx context.Context, getenv func(string) string, stdout io.Writer) erro
 		Level: cfg.LogLevel,
 	}
 	jsonLogHandler := slog.NewJSONHandler(stdout, &opts)
-	logger := slog.New(jsonLogHandler)
+	logHandler := middleware.NewLogHandler(jsonLogHandler)
+	logger := slog.New(logHandler)
 
 	storeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	appStore, err := store.NewSQLiteStore(storeCtx, cfg.DBPath)
@@ -58,12 +60,17 @@ func run(ctx context.Context, getenv func(string) string, stdout io.Writer) erro
 	generator := func() (string, error) {
 		return shortener.GenCode(codeLength)
 	}
-	service := link.NewService(appStore, generator)
+	service := link.NewService(appStore, generator, time.Now)
 	appHandler := handler.New(service, cfg.BaseURL, logger)
 
 	server := http.Server{
-		Addr:              net.JoinHostPort(cfg.Host, cfg.Port),
-		Handler:           appHandler.Routes(),
+		Addr: net.JoinHostPort(cfg.Host, cfg.Port),
+		Handler: middleware.Chain(
+			appHandler.Routes(),
+			middleware.RequestID,
+			middleware.Logger(logger),
+			middleware.Recover(logger),
+		),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
